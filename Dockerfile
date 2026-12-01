@@ -16,6 +16,11 @@ ENV APP_VERSION=${APP_VERSION} \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080
+# Take the Debian security fixes the base image doesn't have yet, so Trivy's HIGH/CRITICAL gate
+# (ci.yml) only fails on findings nobody can fix.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system --gid 10001 taskflow \
     && useradd --system --uid 10001 --gid taskflow --no-create-home --shell /usr/sbin/nologin taskflow
 WORKDIR /app
