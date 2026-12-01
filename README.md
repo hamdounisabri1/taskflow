@@ -2,7 +2,7 @@
 
 A small sample web app that exists to be released by **[ReleaseGuard](https://github.com/hamdounisabri1/releaseguard)**, a deployment approval and rollback manager. TaskFlow is the demo target: its CI registers releases with ReleaseGuard, and ReleaseGuard decides when each release may be deployed to dev, staging and production.
 
-> 🚧 **Status:** the app and its Dockerfile are in (`SCRUM-35`); the workflows arrive next (`SCRUM-38`, `SCRUM-40`).
+> **Status:** the app and Dockerfile (`SCRUM-35`), the deploy target (`SCRUM-39`), `deploy.yml` (`SCRUM-40`) and `ci.yml` (`SCRUM-38`) are in. One-time VPS and GitHub setup: [deploy/README.md](deploy/README.md).
 
 ## Run it
 
@@ -33,12 +33,12 @@ push to main → ci.yml builds and pushes an image → registers the release wit
 ReleaseGuard approves → dispatches deploy.yml → health checks /health → (unhealthy) → rollback = deploy.yml with an earlier digest
 ```
 
-## Workflows (planned)
+## Workflows
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `.github/workflows/ci.yml` | push / PR | Lint, test, Trivy scan, build, push to GHCR, capture the **image digest**, then register the release at `POST /api/v1/releases/ci` using a **GitHub OIDC token** (no shared secret) |
-| `.github/workflows/deploy.yml` | `workflow_dispatch`, only from ReleaseGuard | Inputs `release_id`, `image_digest`, `environment`, `deployment_id`; `run-name: deploy-<deployment_id>`; job `environment: <environment>`. Pulls `ghcr.io/<owner>/taskflow@<digest>`, checks the digest, deploys. Used for **every** environment **and** for rollback |
+| [`ci.yml`](.github/workflows/ci.yml) | push to `main` or a `v*` tag / PR | Lint and test. Build the image and run a Trivy scan (fixable HIGH/CRITICAL fails the run). On push only: push to GHCR, read the **image digest** from the registry, and register the release at `POST /api/v1/releases/ci` with a **GitHub OIDC token** (no shared secret). Version: the tag's `x.y.z`, or `<pyproject version>-build.<run number>` on `main`. Registration is skipped with a warning while the `RELEASEGUARD_URL` variable is unset; once it's set, a refused registration fails the run |
+| [`deploy.yml`](.github/workflows/deploy.yml) | `workflow_dispatch`, only from ReleaseGuard | Inputs `release_id`, `image_digest`, `environment`, `deployment_id`. `run-name: deploy-<deployment_id>`; the job runs in GitHub environment `<environment>`. It checks the digest in GHCR, then SSHes to the VPS, where the key's forced command pulls `ghcr.io/<owner>/taskflow@<digest>`, checks the digest again and starts the `taskflow-dev`, `taskflow-staging` or `taskflow-prod` Compose project ([deploy/](deploy/README.md)). Used for **every** environment **and** for rollback |
 
 There is deliberately no separate rollback workflow: a rollback is a new deployment of an earlier, known-good digest through the same `deploy.yml`.
 

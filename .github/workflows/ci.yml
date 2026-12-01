@@ -1,0 +1,200 @@
+# TaskFlow CI: lint, test, build the image, Trivy (fail on fixable HIGH/CRITICAL), push to GHCR,
+# then on main or a v* tag register the release with ReleaseGuard using a GitHub OIDC token
+# (ADR-0006). No long-lived secret is involved: GHCR uses GITHUB_TOKEN, ReleaseGuard the OIDC token.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash # -eo pipefail, so a failed command in a pipeline fails the step
+
+# PRs: a new push cancels the older run. Pushes to main and tags each get their own group, so a
+# pending run is never cancelled and every commit becomes a release.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: "0.13.7"
+  TRIVY_VERSION: "0.76.2"
+  # sha256 of trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz, from the release's checksums file.
+  TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+      - run: uv run actionlint
+      - run: uv run shellcheck deploy/*.sh
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push to GHCR; only used on push events
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      image_repository: ${{ steps.meta.outputs.image_repository }}
+      image_digest: ${{ steps.existing.outputs.image_digest || steps.push.outputs.image_digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version and image name
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::error::release tags must look like v1.2.3"; exit 1; }
+            version="${BASH_REMATCH[1]}"
+          else
+            base="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+            version="${base}-build.${RUN_NUMBER}"
+          fi
+          {
+            echo "version=$version"
+            echo "image_repository=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/taskflow"
+          } >> "$GITHUB_OUTPUT"
+
+      # A re-run keeps the run number, so it has the same version. Rebuilding would give a new
+      # digest that ReleaseGuard refuses (409), so reuse the image attempt 1 pushed. It was pushed
+      # only after passing Trivy.
+      - name: Reuse the image an earlier attempt pushed
+        id: existing
+        if: github.event_name == 'push' && github.run_attempt != '1'
+        env:
+          IMAGE: ${{ steps.meta.outputs.image_repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          if digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' 2>/dev/null | jq -er .digest)"; then
+            echo "Reusing $IMAGE@$digest from an earlier attempt"
+            echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        if: steps.existing.outputs.image_digest == ''
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image_repository }}
+        run: |
+          docker build --pull \
+            --build-arg "APP_VERSION=$VERSION" \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --tag "$IMAGE:$VERSION" .
+
+      - name: Install Trivy (checksum-verified)
+        if: steps.existing.outputs.image_digest == ''
+        run: |
+          archive="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$archive"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trivy"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/trivy" trivy
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+
+      - name: Trivy scan (fail on fixable HIGH/CRITICAL)
+        if: steps.existing.outputs.image_digest == ''
+        env:
+          IMAGE: ${{ steps.meta.outputs.image_repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress "$IMAGE:$VERSION"
+
+      - name: Push to GHCR and read the digest
+        id: push
+        if: github.event_name == 'push' && steps.existing.outputs.image_digest == ''
+        env:
+          IMAGE: ${{ steps.meta.outputs.image_repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          docker push --quiet "$IMAGE:$VERSION"
+          # The registry's digest for what was pushed: the only reference deploys use.
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the pushed image digest"; exit 1; }
+          echo "image_digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Image"
+            echo "\`$IMAGE@$digest\` (version \`$VERSION\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  register:
+    needs: image
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write # the OIDC token ReleaseGuard verifies; nothing else
+    env:
+      RELEASEGUARD_URL: ${{ vars.RELEASEGUARD_URL }}
+      AUDIENCE: ${{ vars.RELEASEGUARD_OIDC_AUDIENCE }}
+      VERSION: ${{ needs.image.outputs.version }}
+      IMAGE_REPOSITORY: ${{ needs.image.outputs.image_repository }}
+      IMAGE_DIGEST: ${{ needs.image.outputs.image_digest }}
+    steps:
+      - name: Register the release with ReleaseGuard (OIDC)
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          if [[ -z "$RELEASEGUARD_URL" ]]; then
+            echo "::warning::repository variable RELEASEGUARD_URL is not set, so the release was not registered (see deploy/README.md)"
+            exit 0
+          fi
+          [[ "$RELEASEGUARD_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || fail "RELEASEGUARD_URL must be an https:// origin"
+          [[ -n "$AUDIENCE" ]] || fail "repository variable RELEASEGUARD_OIDC_AUDIENCE is not set (it must equal ReleaseGuard's GITHUB_OIDC_AUDIENCE)"
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "no image digest from the image job"
+
+          audience="$(jq -rn --arg a "$AUDIENCE" '$a|@uri')"
+          token="$(curl -fsS --max-time 15 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience}" | jq -r .value)"
+          [[ -n "$token" && "$token" != "null" ]] || fail "could not get an OIDC token from GitHub"
+          echo "::add-mask::$token"
+
+          body="$(jq -n --arg version "$VERSION" --arg sha "$GITHUB_SHA" --arg repo "$IMAGE_REPOSITORY" \
+            --arg digest "$IMAGE_DIGEST" --arg run "$GITHUB_RUN_ID" \
+            '{version: $version, commit_sha: $sha, image_repository: $repo, image_tag: $version,
+              image_digest: $digest, workflow_run_id: ($run | tonumber)}')"
+          # Retrying is safe: ReleaseGuard answers a replay of the same run with 200.
+          if ! response="$(curl -sS --fail-with-body --max-time 30 --retry 3 --retry-connrefused \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              --data "$body" "${RELEASEGUARD_URL%/}/api/v1/releases/ci")"; then
+            echo "$response" | jq -c .error 2>/dev/null || true
+            fail "ReleaseGuard refused the release registration"
+          fi
+          release_id="$(jq -r .id <<<"$response")"
+          echo "Registered release $release_id ($VERSION, $IMAGE_DIGEST)"
+          {
+            echo "### Release registered with ReleaseGuard"
+            echo "Release \`$release_id\`: version \`$VERSION\`, digest \`$IMAGE_DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
