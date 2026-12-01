@@ -1,0 +1,19 @@
+# One Compose project per environment on the deploy host: taskflow-dev, taskflow-staging and
+# taskflow-prod. taskflow-deploy (the SSH forced command) sets every variable below; nothing here is
+# edited per release. The image is always a digest reference (ghcr.io/...@sha256:...), never a tag.
+services:
+  app:
+    image: ${TASKFLOW_IMAGE:?set by taskflow-deploy}
+    # Per-environment app settings (e.g. TASKFLOW_FORCE_UNHEALTHY), owned by root on the host.
+    env_file: ${TASKFLOW_SETTINGS:?set by taskflow-deploy}
+    ports:
+      - "${TASKFLOW_PORT:?set by taskflow-deploy}:8080"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
