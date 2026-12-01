@@ -1,0 +1,24 @@
+[project]
+name = "taskflow"
+version = "0.1.0"
+description = "Minimal sample web app released through ReleaseGuard"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8.3", "ruff>=0.8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "A"]
+per-file-ignores = { "tests/**" = ["S101"] }
