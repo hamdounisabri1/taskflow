@@ -84,7 +84,7 @@ ssh root@<VPS_IP> ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub        # on t
 
 ### 4. Store them in GitHub
 
-The three GitHub environments (`development`, `staging`, `production`) already exist and accept deployments from `main` only. Set the values on each one:
+Create the three GitHub environments (`development`, `staging`, `production`) and their protection with `deploy/github-environments.sh hamdounisabri1/taskflow` (see [Environment protection](#environment-protection)). Then set the values on each one:
 
 ```bash
 R=hamdounisabri1/taskflow
@@ -113,6 +113,21 @@ After the first `ci.yml` run on `main`, make the package public. Go to GitHub â†
 ### 6. Tell ReleaseGuard
 
 In ReleaseGuard, set each TaskFlow environment's health URL to `http://<VPS_IP>:8081/health`, `:8082` or `:8083` (see the table above).
+
+## Environment protection
+
+[`github-environments.sh`](github-environments.sh) (needs `gh` logged in as a repo admin, safe to re-run) is the second layer behind ReleaseGuard's approval gate. For each environment it sets:
+
+- **Deployment branches: `main` only.** Any other policy (a stray `*` or a tag pattern) is deleted.
+- **No required reviewers, no wait timer.** ReleaseGuard is the approval gate, and a run paused for a reviewer would hit the 30-minute age limit in `deploy.yml`.
+- **`production` only: administrators cannot bypass** the rules (`can_admins_bypass: false`).
+
+```bash
+deploy/github-environments.sh hamdounisabri1/taskflow            # apply
+deploy/github-environments.sh --check hamdounisabri1/taskflow    # read only; prints one ::error:: line per drift, exit 1
+```
+
+Failure path: a dispatch of `deploy.yml` from any other branch fails before the job starts ("Branch â€¦ is not allowed to deploy to production due to environment protection rules"), so the job never reads the environment's secrets.
 
 ## Per-environment settings
 

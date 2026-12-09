@@ -45,7 +45,7 @@ There is deliberately no separate rollback workflow: a rollback is a new deploym
 ## Rules
 
 - Deploy **by digest** (`sha256:…`), never by a mutable tag.
-- Production is protected twice: ReleaseGuard's approval gate, plus a GitHub `production` environment protection rule.
+- Production is protected twice: ReleaseGuard's approval gate, plus a GitHub environment rule: deployments only from `main`, and no admin bypass on `production` ([deploy/README.md](deploy/README.md#environment-protection)).
 - `/health` can be forced to return HTTP 503 with an environment flag, to demo an unhealthy release and its rollback.
 - No secrets in the repo: `.env`, `*.pem` and `*.key` are git-ignored.
 
