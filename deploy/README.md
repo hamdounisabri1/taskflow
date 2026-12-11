@@ -131,7 +131,7 @@ Failure path: a dispatch of `deploy.yml` from any other branch fails before the 
 
 ## Per-environment settings
 
-`/opt/taskflow/<environment>/settings.env` (root-owned) holds the app settings for that environment. For example, set `TASKFLOW_FORCE_UNHEALTHY=true` in `staging` to demo an unhealthy release and its rollback. A change takes effect on the next deploy.
+`/opt/taskflow/<environment>/settings.env` (root-owned) holds the app settings for that environment. For example, set `TASKFLOW_FORCE_UNHEALTHY=true` in `staging` to make the *environment* unhealthy whatever is deployed (a rollback there stays unhealthy too). For the release-and-rollback demo use an `-unhealthy` tag instead ([README](../README.md#the-unhealthy-release-demo)). A change takes effect on the next deploy.
 
 ## Troubleshooting
 

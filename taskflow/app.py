@@ -5,7 +5,9 @@ Standard library only, so the image has no third-party packages to patch.
 Routes:
     GET /        a small HTML page showing the running version
     GET /health  200 {"status": "ok"}; 503 {"status": "unhealthy"} when
-                 TASKFLOW_FORCE_UNHEALTHY is true (the failure and rollback demo)
+                 TASKFLOW_FORCE_UNHEALTHY (per environment, from settings.env) or
+                 TASKFLOW_BUILD_UNHEALTHY (baked into one image by a -unhealthy tag)
+                 is true (the failure and rollback demo)
 """
 
 from __future__ import annotations
@@ -30,7 +32,10 @@ def app_version() -> str:
 
 def force_unhealthy() -> bool:
     """Read on every request, so the flag can be checked without a restart in tests."""
-    return os.environ.get("TASKFLOW_FORCE_UNHEALTHY", "").strip().lower() in TRUTHY
+    return any(
+        os.environ.get(name, "").strip().lower() in TRUTHY
+        for name in ("TASKFLOW_FORCE_UNHEALTHY", "TASKFLOW_BUILD_UNHEALTHY")
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
