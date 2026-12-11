@@ -33,6 +33,7 @@ def get(url: str) -> tuple[int, str, str]:
 
 def test_health_ok_by_default(base_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TASKFLOW_FORCE_UNHEALTHY", raising=False)
+    monkeypatch.delenv("TASKFLOW_BUILD_UNHEALTHY", raising=False)
     monkeypatch.setenv("APP_VERSION", "1.2.3")
     status, ctype, body = get(f"{base_url}/health")
     assert status == 200
@@ -44,6 +45,7 @@ def test_health_ok_by_default(base_url: str, monkeypatch: pytest.MonkeyPatch) ->
 def test_health_forced_unhealthy_returns_503(
     base_url: str, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
+    monkeypatch.delenv("TASKFLOW_BUILD_UNHEALTHY", raising=False)
     monkeypatch.setenv("TASKFLOW_FORCE_UNHEALTHY", value)
     status, _, body = get(f"{base_url}/health")
     assert status == 503
@@ -54,7 +56,31 @@ def test_health_forced_unhealthy_returns_503(
 def test_health_flag_off_values_stay_healthy(
     base_url: str, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
+    monkeypatch.delenv("TASKFLOW_BUILD_UNHEALTHY", raising=False)
     monkeypatch.setenv("TASKFLOW_FORCE_UNHEALTHY", value)
+    status, _, _ = get(f"{base_url}/health")
+    assert status == 200
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on"])
+def test_health_build_unhealthy_returns_503_even_if_host_flag_is_false(
+    base_url: str, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("TASKFLOW_BUILD_UNHEALTHY", value)
+    monkeypatch.setenv("TASKFLOW_FORCE_UNHEALTHY", "false")
+    monkeypatch.setenv("APP_VERSION", "1.2.3-unhealthy")
+    status, _, body = get(f"{base_url}/health")
+    assert status == 503
+    assert json.loads(body) == {"status": "unhealthy", "version": "1.2.3-unhealthy"}
+    assert get(f"{base_url}/")[0] == 200
+
+
+@pytest.mark.parametrize("value", ["", "false", "0"])
+def test_health_build_flag_off_values_stay_healthy(
+    base_url: str, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.delenv("TASKFLOW_FORCE_UNHEALTHY", raising=False)
+    monkeypatch.setenv("TASKFLOW_BUILD_UNHEALTHY", value)
     status, _, _ = get(f"{base_url}/health")
     assert status == 200
 

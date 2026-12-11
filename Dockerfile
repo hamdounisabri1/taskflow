@@ -12,7 +12,12 @@ RUN python -m compileall -q taskflow
 FROM ${PYTHON_IMAGE} AS runtime
 # The version shown by / and /health; CI passes the release version.
 ARG APP_VERSION=dev
+# Set only by ci.yml for a vX.Y.Z-unhealthy tag: bakes the demo bad release (/health 503) into
+# this image. A separate variable, so the host's TASKFLOW_FORCE_UNHEALTHY=false can't cancel it.
+# Never put it in settings.env.
+ARG UNHEALTHY_BUILD=false
 ENV APP_VERSION=${APP_VERSION} \
+    TASKFLOW_BUILD_UNHEALTHY=${UNHEALTHY_BUILD} \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080
